@@ -51,36 +51,48 @@ async function scrapeDanawa(nation: 'domestic' | 'export', monthStr?: string) {
     $('.recordTable tbody tr').each((i, el) => {
       const $row = $(el);
       
-      // Check for rank to ensure it's a model row
-      const rankText = $row.find('.rankText').text().trim() || $row.find('td.rank').text().trim();
-      if (!rankText) return;
+      // Standard model row has a rank
+      const rankText = $row.find('.rank').text().trim();
+      if (!rankText || isNaN(parseInt(rankText))) return;
 
       const titleEl = $row.find('.title a');
-      const modelName = titleEl.text().trim();
-      const link = titleEl.attr('href') || '';
+      // Sometimes the title is inside a <br> or needs cleaning
+      let modelName = titleEl.text().trim();
+      if (modelName.includes('\n')) {
+        modelName = modelName.split('\n').pop()?.trim() || modelName;
+      }
       
+      const link = titleEl.attr('href') || '';
       if (!modelName) return;
 
-      // Sales data columns
-      // Typically: [Rank] [Model] [Current Sales] [Share] [MoM Abs] [YoY Abs]
       const cols = $row.find('td');
       
-      const sales = parseInt($(cols).filter('.sales, :nth-child(3)').text().replace(/[^0-9]/g, '') || '0');
+      // Sales is in the 3rd column (index 2)
+      // Usually "8,828그래프로 보기" -> we want 8828
+      const salesRaw = $(cols[2]).text().trim();
+      const sales = parseInt(salesRaw.replace(/[^0-9]/g, '') || '0');
       
-      // MoM column often contains both absolute and percentage or just one
-      // We look for the "전월대비" equivalent
-      const momText = $(cols).filter('.mom, :nth-child(5)').text().trim();
+      // MoM is in the 5th column (index 4)
+      // Usually "10,4341,606▼" -> 10434 is prev, 1606 is diff
+      // Or "4,1004,318▲" -> 4100 is prev, 4318 is diff
+      const momRaw = $(cols[4]).text().trim();
+      const numbers = momRaw.match(/[0-9,]+/g) || [];
+      const cleanedNumbers = numbers.map(n => parseInt(n.replace(/,/g, '')));
+      
       let momAbs = 0;
-      if (momText.includes('▲')) {
-        momAbs = parseInt(momText.replace(/[^0-9]/g, '') || '0');
-      } else if (momText.includes('▼')) {
-        momAbs = -parseInt(momText.replace(/[^0-9]/g, '') || '0');
-      } else {
-        momAbs = parseInt(momText.replace(/[^0-9\-]/g, '') || '0');
+      let prevSales = 0;
+
+      if (cleanedNumbers.length >= 2) {
+        prevSales = cleanedNumbers[0];
+        const diff = cleanedNumbers[1];
+        momAbs = momRaw.includes('▼') ? -diff : diff;
+      } else if (cleanedNumbers.length === 1) {
+        // Only one number usually means new model or no change
+        momAbs = momRaw.includes('▲') ? cleanedNumbers[0] : (momRaw.includes('▼') ? -cleanedNumbers[0] : 0);
+        prevSales = sales - momAbs;
       }
 
-      const prevSales = sales - momAbs;
-      const momPct = prevSales > 0 ? momAbs / prevSales : 0;
+      const momPct = prevSales > 0 ? momAbs / prevSales : (momAbs > 0 ? 1 : 0);
       
       models.push({
         month: currentYM,
