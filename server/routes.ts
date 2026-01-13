@@ -26,8 +26,6 @@ function calculateScore(momAbs: number, momPct: number, rankChange: number, allM
 }
 
 async function scrapeDanawa(nation: 'domestic' | 'export', monthStr?: string) {
-  // Note: Danawa URL structure requires specific parameters
-  // Using current date default if month not provided
   const date = new Date();
   const currentYM = monthStr || `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
   
@@ -38,52 +36,66 @@ async function scrapeDanawa(nation: 'domestic' | 'export', monthStr?: string) {
   try {
     const { data } = await axios.get(url, {
       headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
-      }
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+        'Accept-Language': 'ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7',
+      },
+      timeout: 10000
     });
     
     const $ = cheerio.load(data);
     const models: any[] = [];
     
-    // Select the table rows - Selector might need adjustment based on actual DOM
-    // Based on inspection of typical structure:
+    // Updated selector based on Danawa's actual structure
+    // The table rows are usually in .recordTable or similar
     $('.recordTable tbody tr').each((i, el) => {
-      // Skip if it's not a model row (sometimes headers or ads are mixed)
-      const rankText = $(el).find('.rank').text().trim();
-      if (!rankText || isNaN(parseInt(rankText))) return;
+      const $row = $(el);
+      
+      // Check for rank to ensure it's a model row
+      const rankText = $row.find('.rankText').text().trim() || $row.find('td.rank').text().trim();
+      if (!rankText) return;
 
-      const modelName = $(el).find('.title a').text().trim();
-      const link = $(el).find('.title a').attr('href') || '';
+      const titleEl = $row.find('.title a');
+      const modelName = titleEl.text().trim();
+      const link = titleEl.attr('href') || '';
       
-      // Sales columns often have formatted numbers "1,234"
-      const salesText = $(el).find('.sales').text().replace(/,/g, '').trim();
-      const prevSalesText = $(el).find('.prev').text().replace(/,/g, '').trim(); // Example selector
+      if (!modelName) return;
+
+      // Sales data columns
+      // Typically: [Rank] [Model] [Current Sales] [Share] [MoM Abs] [YoY Abs]
+      const cols = $row.find('td');
       
-      // Need to identify correct columns by index if classes aren't perfect
-      // Assuming typical layout: Rank | Model | Sales | Share | MoM | YoY
+      const sales = parseInt($(cols).filter('.sales, :nth-child(3)').text().replace(/[^0-9]/g, '') || '0');
       
-      const cols = $(el).find('td');
-      const sales = parseInt($(cols[2]).text().replace(/,/g, '') || '0');
-      const prevSales = parseInt($(cols[4]).text().replace(/,/g, '') || '0'); // Just a guess, need robust logic or simple parsing
-      
-      // For MVP, let's try to extract from the specific structure user described
-      // "판매량 / 점유율 / 전월대비(증감) / 전년대비(증감)"
-      
-      if (modelName) {
-        models.push({
-          month: currentYM,
-          nation,
-          model: modelName,
-          sales,
-          prevSales, // If scraping fails to find prevSales, we might need M-1 scrape
-          momAbs: sales - prevSales,
-          momPct: prevSales > 0 ? (sales - prevSales) / prevSales : 0,
-          rank: parseInt(rankText),
-          url: link.startsWith('http') ? link : `https://auto.danawa.com${link}`,
-        });
+      // MoM column often contains both absolute and percentage or just one
+      // We look for the "전월대비" equivalent
+      const momText = $(cols).filter('.mom, :nth-child(5)').text().trim();
+      let momAbs = 0;
+      if (momText.includes('▲')) {
+        momAbs = parseInt(momText.replace(/[^0-9]/g, '') || '0');
+      } else if (momText.includes('▼')) {
+        momAbs = -parseInt(momText.replace(/[^0-9]/g, '') || '0');
+      } else {
+        momAbs = parseInt(momText.replace(/[^0-9\-]/g, '') || '0');
       }
+
+      const prevSales = sales - momAbs;
+      const momPct = prevSales > 0 ? momAbs / prevSales : 0;
+      
+      models.push({
+        month: currentYM,
+        nation,
+        model: modelName,
+        sales,
+        prevSales,
+        momAbs,
+        momPct,
+        rank: parseInt(rankText),
+        url: link.startsWith('http') ? link : `https://auto.danawa.com${link}`,
+      });
     });
 
+    console.log(`Successfully scraped ${models.length} models for ${nation}`);
     return models;
   } catch (err) {
     console.error(`Failed to scrape ${url}:`, err);
